@@ -82,7 +82,7 @@ if [ ! -x "vkd3d-${VKD3D_VERSION}/vkd3d-compiler" ]; then
         [ -f include/private/vkd3d_version.h ] || echo "#define VKD3D_VCS_ID \" (${VKD3D_VERSION})\"" > include/private/vkd3d_version.h
         [ -f Makefile ] || ./configure --prefix="$PWD/inst" CPPFLAGS="-I$PWD/../SPIRV-Headers/include" >/dev/null
         # Only the shader compiler; libvkd3d proper is the D3D12 runtime and irrelevant here.
-        make -j"$(nproc)" vkd3d-compiler
+        make -j1 vkd3d-compiler
     )
 fi
 

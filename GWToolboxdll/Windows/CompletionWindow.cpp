@@ -2137,6 +2137,148 @@ void CompletionWindow::Draw(IDirect3DDevice9* device)
         ImGui::End();
         return;
     }
+    if (ImGui::Button("Export completion data...")) {
+        auto characters = std::make_shared<std::map<std::string, CharacterCompletionJson>>();
+        auto readable_completion = std::make_shared<std::map<std::string, std::map<std::string, std::vector<std::string>>>>();
+        auto hall_of_monuments = std::make_shared<std::map<std::string, HallOfMonumentsAchievements>>();
+        const auto get_names = [](const std::vector<uint32_t>& bits, const auto& name_for_id, const uint32_t first_id, const uint32_t last_id) {
+            std::vector<std::string> names;
+            for (uint32_t id = first_id; id <= last_id; ++id) {
+                if (ArrayBoolAt(bits, id)) {
+                    const auto name = name_for_id(id);
+                    if (!name.empty()) names.push_back(name);
+                }
+            }
+            return names;
+        };
+        for (const auto& [character_name, completion] : character_completion) {
+            CharacterCompletionJson data;
+            data.profession = static_cast<uint32_t>(completion->profession);
+            data.account = TextUtils::WStringToString(completion->account);
+            data.is_pvp = completion->is_pvp;
+            data.is_pre_searing = completion->is_pre_searing;
+            data.skills = completion->skills;
+            data.mission = completion->mission;
+            data.mission_bonus = completion->mission_bonus;
+            data.mission_hm = completion->mission_hm;
+            data.mission_bonus_hm = completion->mission_bonus_hm;
+            data.vanquishes = completion->vanquishes;
+            data.heroes = completion->heroes;
+            data.maps_unlocked = completion->maps_unlocked;
+            data.minipets_unlocked = completion->minipets_unlocked;
+            data.festival_hats = completion->festival_hats;
+            data.hom_code = completion->hom_code;
+            const auto name = TextUtils::WStringToString(character_name);
+            auto& readable = (*readable_completion)[name];
+            readable["skills"] = get_names(completion->skills, [](const uint32_t id) {
+                return Resources::GetSkillName(static_cast<GW::Constants::SkillID>(id))->string();
+            }, 1, static_cast<uint32_t>(GW::SkillbarMgr::GetSkillCount()) - 1);
+            const auto map_name = [](const uint32_t id) {
+                return Resources::GetMapName(static_cast<MapID>(id))->string();
+            };
+            readable["missions_normal"] = get_names(completion->mission, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["mission_bonus_normal"] = get_names(completion->mission_bonus, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["missions_hard"] = get_names(completion->mission_hm, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["mission_bonus_hard"] = get_names(completion->mission_bonus_hm, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["vanquishes"] = get_names(completion->vanquishes, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["maps_unlocked"] = get_names(completion->maps_unlocked, map_name, 1, static_cast<uint32_t>(MapID::Count) - 1);
+            readable["heroes"] = get_names(completion->heroes, [](const uint32_t id) {
+                return Resources::GetHeroName(static_cast<GW::Constants::HeroID>(id))->string();
+            }, 1, static_cast<uint32_t>(GW::Constants::HeroID::Count) - 1);
+            readable["minipets_unlocked"] = get_names(completion->minipets_unlocked, [](const uint32_t id) {
+                GuiUtils::EncString name(encoded_minipet_names[id]);
+                return name.string();
+            }, 0, static_cast<uint32_t>(_countof(encoded_minipet_names)) - 1);
+            readable["festival_hats"] = get_names(completion->festival_hats, [](const uint32_t id) {
+                GuiUtils::EncString name(encoded_festival_hat_names[id]);
+                return name.string();
+            }, 0, static_cast<uint32_t>(_countof(encoded_festival_hat_names)) - 1);
+            characters->emplace(name, std::move(data));
+            if (completion->hom_achievements.isReady()) {
+                hall_of_monuments->emplace(name, completion->hom_achievements);
+            }
+        }
+        Resources::SaveFileDialog([characters, readable_completion, hall_of_monuments](const char* path) {
+            if (!path) return;
+            const std::filesystem::path export_path(path);
+            Resources::EnqueueWorkerTask([export_path, characters, readable_completion, hall_of_monuments] {
+                glz::generic root;
+                root["schema"] = "gwtoolbox.completion-export";
+                root["schema_version"] = 1;
+                root["characters"] = glz::generic{};
+                for (const auto& [name, data] : *characters) {
+                    glz::generic character;
+                    character["profession"] = data.profession;
+                    character["account"] = data.account;
+                    character["is_pvp"] = data.is_pvp;
+                    character["is_pre_searing"] = data.is_pre_searing;
+                    const auto& readable = readable_completion->at(name);
+                    character["skills"] = readable.at("skills");
+                    character["missions_normal"] = readable.at("missions_normal");
+                    character["mission_bonus_normal"] = readable.at("mission_bonus_normal");
+                    character["missions_hard"] = readable.at("missions_hard");
+                    character["mission_bonus_hard"] = readable.at("mission_bonus_hard");
+                    character["vanquishes"] = readable.at("vanquishes");
+                    character["heroes"] = readable.at("heroes");
+                    character["maps_unlocked"] = readable.at("maps_unlocked");
+                    character["minipets_unlocked"] = readable.at("minipets_unlocked");
+                    character["festival_hats"] = readable.at("festival_hats");
+                    character["hom_code"] = data.hom_code;
+                    if (const auto hom = hall_of_monuments->find(name); hom != hall_of_monuments->end()) {
+                        const auto& achievements = hom->second;
+                        glz::generic details;
+                        details["resilience"]["details"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.resilience_detail); ++i) details["resilience"]["details"].get_array().push_back(achievements.resilience_detail[i]);
+                        details["resilience"]["points"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.resilience_points); ++i) details["resilience"]["points"].get_array().push_back(achievements.resilience_points[i]);
+                        details["resilience"]["tally"] = achievements.resilience_tally;
+                        details["resilience"]["points_total"] = achievements.resilience_points_total;
+                        details["fellowship"]["details"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.fellowship_detail); ++i) details["fellowship"]["details"].get_array().push_back(achievements.fellowship_detail[i]);
+                        details["fellowship"]["points"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.fellowship_points); ++i) details["fellowship"]["points"].get_array().push_back(achievements.fellowship_points[i]);
+                        details["fellowship"]["tally"] = achievements.fellowship_tally;
+                        details["fellowship"]["points_total"] = achievements.fellowship_points_total;
+                        details["honor"]["details"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.honor_detail); ++i) details["honor"]["details"].get_array().push_back(achievements.honor_detail[i]);
+                        details["honor"]["points"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.honor_points); ++i) details["honor"]["points"].get_array().push_back(achievements.honor_points[i]);
+                        details["honor"]["tally"] = achievements.honor_tally;
+                        details["honor"]["points_total"] = achievements.honor_points_total;
+                        details["valor"]["details"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.valor_detail); ++i) details["valor"]["details"].get_array().push_back(achievements.valor_detail[i]);
+                        details["valor"]["points"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.valor_points); ++i) details["valor"]["points"].get_array().push_back(achievements.valor_points[i]);
+                        details["valor"]["tally"] = achievements.valor_tally;
+                        details["valor"]["points_total"] = achievements.valor_points_total;
+                        details["devotion"]["details"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.devotion_detail); ++i) details["devotion"]["details"].get_array().push_back(achievements.devotion_detail[i]);
+                        details["devotion"]["points"] = glz::generic::array_t{};
+                        for (size_t i = 0; i < std::size(achievements.devotion_points); ++i) details["devotion"]["points"].get_array().push_back(achievements.devotion_points[i]);
+                        details["devotion"]["tally"] = achievements.devotion_tally;
+                        details["devotion"]["points_total"] = achievements.devotion_points_total;
+                        character["hall_of_monuments"] = std::move(details);
+                    }
+                    else {
+                        character["hall_of_monuments"] = nullptr;
+                    }
+                    root["characters"][name] = std::move(character);
+                }
+                const auto json = glz::write<glz::opts{.prettify = true}>(root);
+                if (!json) {
+                    Log::Error("Failed to serialize completion export");
+                    return;
+                }
+                std::ofstream file(export_path, std::ios::binary | std::ios::trunc);
+                if (!file || !file.write(json->data(), static_cast<std::streamsize>(json->size()))) {
+                    Log::Error("Failed to write completion export to %s", export_path.string().c_str());
+                    return;
+                }
+                Log::Info("Completion data exported to %s", export_path.string().c_str());
+            });
+        }, "json", "gwtoolbox_completion.json");
+    }
+
     constexpr float tabs_per_row = 4.f;
     const ImVec2 tab_btn_size = {ImGui::GetContentRegionAvail().x / tabs_per_row, 0.f};
 
